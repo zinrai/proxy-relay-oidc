@@ -66,9 +66,11 @@ provider must return an ID token and a refresh token.
 - Tokens are kept in memory only. Restarting the relay means logging in again.
 - The ID token is refreshed when it has under a minute left. An expired token
   is never sent.
-- When the refresh fails, or the proxy refuses the token (`407`), the relay
-  drops the tokens and starts a new login, whose URL is in the log and in the
-  `502` body.
+- When the provider refuses the refresh, or the proxy refuses the token
+  (`407`), the relay drops the tokens and starts a new login, whose URL is in
+  the log and in the `502` body.
+- When the provider cannot be reached for the refresh, the request gets `502`
+  and the tokens are kept; the next request tries the refresh again.
 - Errors are answered `502` with the reason as text, never `407`: a browser
   answers `407` with its own password dialog.
 - A login plus token over 8,000 bytes is not sent. Squid limits its helper

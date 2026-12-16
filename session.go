@@ -78,6 +78,11 @@ func (s *session) proxyAuthorization() (string, error) {
 			return s.basic()
 		}
 		slog.Warn("refresh failed", "error", err)
+		// Kept, not dropped: unless the provider used it before the reply was lost,
+		// the refresh token still works once the provider is back, with no new login.
+		if providerUnreachable(err) {
+			return "", fmt.Errorf("cannot reach the provider to refresh the token, try again: %w", err)
+		}
 	}
 	s.clearLocked()
 	s.startLoginLocked()
@@ -110,6 +115,13 @@ func (s *session) refreshLocked() error {
 		return err
 	}
 	return s.storeLocked(tok)
+}
+
+// The HTTP client's *url.Error, which oauth2 returns as is, not "anything but
+// *oauth2.RetrieveError": an answer without an id_token is an answer too.
+func providerUnreachable(err error) bool {
+	var urlErr *url.Error
+	return errors.As(err, &urlErr)
 }
 
 func (s *session) storeLocked(tok *oauth2.Token) error {

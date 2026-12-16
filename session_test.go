@@ -114,6 +114,25 @@ func TestKeepsTokenFarFromExpiry(t *testing.T) {
 	}
 }
 
+func TestKeepsRefreshTokenWhileProviderUnreachable(t *testing.T) {
+	fresh := idToken("alice", testNow.Add(2*time.Minute), 0)
+	te := newTokenEndpoint(t, fresh, false)
+	s := sessionHolding(te, idToken("alice", testNow.Add(30*time.Second), 0))
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	s.oauth.Endpoint.TokenURL = down.URL
+
+	if got, err := s.proxyAuthorization(); err == nil || errors.Is(err, errLoginRequired) {
+		t.Fatalf("got %q, %v; want an error that asks to try again, not a new login", got, err)
+	}
+
+	s.oauth.Endpoint.TokenURL = te.srv.URL
+	got, err := s.proxyAuthorization()
+	if err != nil || got != basicFor("alice", fresh) {
+		t.Fatalf("got %q, %v; want the token refreshed with the kept refresh token", got, err)
+	}
+}
+
 func TestNeverSendsExpiredToken(t *testing.T) {
 	te := newTokenEndpoint(t, "", true)
 	s := sessionHolding(te, idToken("alice", testNow.Add(-time.Second), 0))
