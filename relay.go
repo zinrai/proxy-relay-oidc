@@ -17,8 +17,9 @@ const dialTimeout = 10 * time.Second
 // An interface, not *session: tests drive the relay without a provider.
 type credentials interface {
 	proxyAuthorization() (string, error)
-	// rejected reports that the upstream proxy refused the last value.
-	rejected()
+	// rejected reports that the upstream proxy refused auth, and says what the
+	// user has to do when retrying is not enough.
+	rejected(auth string) error
 }
 
 type relay struct {
@@ -103,7 +104,7 @@ func (r *relay) forward(client net.Conn, up *upstreamConn, req *http.Request, au
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusProxyAuthRequired {
-		r.refused(client)
+		r.refused(client, auth)
 		return false
 	}
 	if err := resp.Write(client); err != nil {
@@ -155,7 +156,7 @@ func (r *relay) tunnel(client net.Conn, cbr *bufio.Reader, req *http.Request, au
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusProxyAuthRequired {
-		r.refused(client)
+		r.refused(client, auth)
 		return
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -166,10 +167,13 @@ func (r *relay) tunnel(client net.Conn, cbr *bufio.Reader, req *http.Request, au
 	splice(client, cbr, up.conn, up.br)
 }
 
-func (r *relay) refused(client net.Conn) {
-	r.creds.rejected()
-	slog.Warn("proxy refused the token; a new login is needed")
-	replyError(client, "the proxy refused the token; log in again (see the relay's log for the URL)")
+func (r *relay) refused(client net.Conn, auth string) {
+	slog.Warn("proxy refused the token")
+	if err := r.creds.rejected(auth); err != nil {
+		replyError(client, "the proxy refused the token: "+err.Error())
+		return
+	}
+	replyError(client, "the proxy refused the token; got a new one, try again")
 }
 
 // setProxyAuth replaces whatever proxy headers the client sent, so the

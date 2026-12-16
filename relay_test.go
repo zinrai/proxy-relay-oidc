@@ -26,7 +26,7 @@ type fakeCreds struct {
 }
 
 func (f *fakeCreds) proxyAuthorization() (string, error) { return f.auth, f.err }
-func (f *fakeCreds) rejected()                           { f.refusals.Add(1) }
+func (f *fakeCreds) rejected(string) error               { f.refusals.Add(1); return nil }
 
 // fakeProxy stands in for Squid over TLS: it accepts only want, records what
 // it saw, answers plain requests with 200 and echoes CONNECT tunnels.

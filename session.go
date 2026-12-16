@@ -46,6 +46,10 @@ type session struct {
 	verifier string
 	authURL  string
 	now      func() time.Time
+
+	// refreshedOnRefusal marks a token the proxy has not refused yet but whose
+	// predecessor it did: a second refusal in a row then means a new login.
+	refreshedOnRefusal bool
 }
 
 func newSession(cfg config, ep endpoints, client *http.Client) *session {
@@ -72,28 +76,52 @@ func (s *session) proxyAuthorization() (string, error) {
 	if s.idToken != "" && s.expiry.Sub(s.now()) > refreshMargin {
 		return s.basic()
 	}
+	if err := s.refreshOrLoginLocked(); err != nil {
+		return "", err
+	}
+	return s.basic()
+}
+
+// rejected handles the proxy refusing auth. A refresh comes before a new login:
+// the proxy may judge the expiry by a clock ahead of this machine's.
+func (s *session) rejected(auth string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Another request refused the same token first and has already replaced it.
+	if current, _ := s.basic(); auth != current {
+		return nil
+	}
+	if s.refreshedOnRefusal {
+		return s.loginRequiredLocked()
+	}
+	if err := s.refreshOrLoginLocked(); err != nil {
+		return err
+	}
+	s.refreshedOnRefusal = true
+	return nil
+}
+
+func (s *session) refreshOrLoginLocked() error {
 	if s.refresh != "" {
 		err := s.refreshLocked()
 		if err == nil {
-			return s.basic()
+			return nil
 		}
 		slog.Warn("refresh failed", "error", err)
 		// Kept, not dropped: unless the provider used it before the reply was lost,
 		// the refresh token still works once the provider is back, with no new login.
 		if providerUnreachable(err) {
-			return "", fmt.Errorf("cannot reach the provider to refresh the token, try again: %w", err)
+			return fmt.Errorf("cannot reach the provider to refresh the token, try again: %w", err)
 		}
 	}
-	s.clearLocked()
-	s.startLoginLocked()
-	return "", fmt.Errorf("%w: open %s", errLoginRequired, s.authURL)
+	return s.loginRequiredLocked()
 }
 
-func (s *session) rejected() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *session) loginRequiredLocked() error {
 	s.clearLocked()
 	s.startLoginLocked()
+	return fmt.Errorf("%w: open %s", errLoginRequired, s.authURL)
 }
 
 func (s *session) basic() (string, error) {
@@ -134,12 +162,14 @@ func (s *session) storeLocked(tok *oauth2.Token) error {
 		return err
 	}
 	s.login, s.idToken, s.expiry, s.refresh = login, raw, exp, tok.RefreshToken
+	s.refreshedOnRefusal = false
 	slog.Info("token stored", "login", login, "expires", exp.Format(time.RFC3339))
 	return nil
 }
 
 func (s *session) clearLocked() {
 	s.login, s.idToken, s.expiry, s.refresh = "", "", time.Time{}, ""
+	s.refreshedOnRefusal = false
 }
 
 // No signature check here, not a second verifier: the token comes straight

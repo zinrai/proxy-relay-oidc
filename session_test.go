@@ -152,3 +152,46 @@ func TestRefusesOversizedCredential(t *testing.T) {
 		t.Fatalf("sent a %d-byte credential", len(got))
 	}
 }
+
+func TestRefreshesBeforeLoginWhenProxyRefuses(t *testing.T) {
+	fresh := idToken("alice", testNow.Add(10*time.Minute), 0)
+	te := newTokenEndpoint(t, fresh, false)
+	s := sessionHolding(te, idToken("alice", testNow.Add(5*time.Minute), 0))
+	refused, _ := s.proxyAuthorization()
+
+	if err := s.rejected(refused); err != nil {
+		t.Fatalf("got %v; want the token refreshed, not a new login", err)
+	}
+	if got, err := s.proxyAuthorization(); err != nil || got != basicFor("alice", fresh) {
+		t.Fatalf("got %q, %v; want the refreshed token", got, err)
+	}
+}
+
+func TestStartsLoginWhenRefreshedTokenIsRefusedToo(t *testing.T) {
+	te := newTokenEndpoint(t, idToken("alice", testNow.Add(10*time.Minute), 0), false)
+	s := sessionHolding(te, idToken("alice", testNow.Add(5*time.Minute), 0))
+	first, _ := s.proxyAuthorization()
+	s.rejected(first)
+	second, _ := s.proxyAuthorization()
+
+	if err := s.rejected(second); !errors.Is(err, errLoginRequired) {
+		t.Fatalf("got %v; want errLoginRequired", err)
+	}
+	if te.calls.Load() != 1 {
+		t.Fatalf("refreshed %d times, want 1", te.calls.Load())
+	}
+}
+
+func TestIgnoresRefusalOfReplacedToken(t *testing.T) {
+	te := newTokenEndpoint(t, idToken("alice", testNow.Add(10*time.Minute), 0), false)
+	s := sessionHolding(te, idToken("alice", testNow.Add(5*time.Minute), 0))
+	refused, _ := s.proxyAuthorization()
+	s.rejected(refused)
+
+	if err := s.rejected(refused); err != nil {
+		t.Fatalf("got %v; want the second refusal of the same token ignored", err)
+	}
+	if te.calls.Load() != 1 {
+		t.Fatalf("refreshed %d times, want 1", te.calls.Load())
+	}
+}
